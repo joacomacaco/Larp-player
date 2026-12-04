@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Largo Player</string>
+    <string name="tab_music">Música</string>
+    <string name="tab_videos">Videos</string>
+    <string name="tab_equalizer">Ecualizador</string>
+    <string name="tab_styles">Estilos</string>
+
+    <string name="subtab_songs">Canciones</string>
+    <string name="subtab_artists">Artistas</string>
+    <string name="subtab_albums">Álbumes</string>
+    <string name="subtab_playlists">Listas</string>
+    <string name="subtab_sources">Origen</string>
+
+    <string name="search_hint">Buscar canciones, artistas o álbumes…</string>
+    <string name="import_audio">Importar audio</string>
+    <string name="import_video">Importar video</string>
+    <string name="import_gallery_video">Video de galería</string>
+    <string name="import_file_video">Archivo de video</string>
+    <string name="shuffle_all">Aleatorio</string>
+    <string name="play_all">Reproducir todo</string>
+    <string name="no_ads_badge">100% Sin Anuncios</string>
+
+    <string name="now_playing">Reproduciendo</string>
+    <string name="lyrics_title">Letras</string>
+    <string name="edit_lyrics">Editar letra</string>
+    <string name="queue_title">Cola de reproducción</string>
+    <string name="sleep_timer">Temporizador</string>
+    <string name="playback_speed">Velocidad</string>
+    <string name="equalizer_title">Ecualizador de Audio</string>
+    <string name="bass_boost">Refuerzo de graves</string>
+    <string name="reverb_effect">Reverberación ambiental</string>
+
+    <string name="style_studio_title">Estudio de Colores y Estilos</string>
+    <string name="style_studio_subtitle">Personaliza cada color, tipografía, forma y estilo visual sin anuncios.</string>
+    <string name="reset_styles">Restablecer</string>
+    <string name="empty_songs_title">Tu biblioteca está lista</string>
+    <string name="empty_songs_desc">Importa tus archivos MP3, FLAC, WAV o M4A desde tu dispositivo.</string>
+    <string name="empty_videos_title">Sin videos cargados</string>
+    <string name="empty_videos_desc">Importa videos MP4, MKV o MOV para reproducirlos con gestos y ventana flotante.</string>
+    <string name="cd_play_pause">Reproducir o pausar</string>
+    <string name="cd_previous">Pista anterior</string>
+    <string name="cd_next">Pista siguiente</string>
+    <string name="cd_shuffle">Modo aleatorio</string>
+    <string name="cd_repeat">Modo repetición</string>
+    <string name="cd_favorite">Marcar favorito</string>
+    <string name="cd_artwork">Portada del álbum</string>
+    <string name="cd_close">Cerrar</string>
+    <string name="cd_more">Más opciones</string>
+    <string name="cd_floating_mode">Ventana flotante</string>
+
+    <string name="ai_playlist_title">Creador de Playlist con IA</string>
+    <string name="ai_playlist_subtitle">Describe el estilo, ambiente o artistas; revisa y edita antes de descargar.</string>
+    <string name="ai_playlist_button">Playlist IA</string>
+    <string name="ai_prompt_hint">Ej: Lo-fi relajante para estudiar de noche…</string>
+    <string name="ai_modify_hint">Modificar: ej. quita las lentas y añade más rock…</string>
+    <string name="ai_generate_btn">Generar playlist</string>
+    <string name="ai_modify_btn">Aplicar cambios con IA</string>
+    <string name="ai_confirm_download_btn">Confirmar y descargar</string>
+</resources>

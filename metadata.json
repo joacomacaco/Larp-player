@@ -1,0 +1,6 @@
+{
+  "name": "Largo Player",
+  "description": "Reproductor de música y video sin anuncios con ecualizador, letras sincronizadas y personalización total de colores y estilos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
