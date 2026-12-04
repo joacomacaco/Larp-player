@@ -1,44 +1,31 @@
 package com.example.ai
 
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.example.BuildConfig
+import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AiPlaylistGenerator"
+
+// Si Google retira un modelo, cambiá estos nombres (lista: ai.google.dev/gemini-api/docs/models).
+private const val PRIMARY_MODEL = "gemini-3.6-flash"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES =
-  listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded",
-  )
+private class GeminiHttpException(val code: Int, message: String) : IOException(message)
 
 enum class WebDownloadStatus {
   PENDING_CONFIRMATION,
@@ -71,101 +58,166 @@ data class AiPlaylistDraft(
 
 class AiPlaylistGenerator {
 
-  private val playlistSchema =
-    Schema.obj(
-      properties =
-        mapOf(
-          "playlistName" to
-            Schema.string(description = "Catchy Spanish or matching-language playlist title"),
-          "description" to
-            Schema.string(description = "Short 1-sentence description of the playlist mood"),
-          "tracks" to
-            Schema.array(
-              items =
-                Schema.obj(
-                  properties =
-                    mapOf(
-                      "title" to Schema.string(description = "Song title"),
-                      "artist" to Schema.string(description = "Artist or band name"),
-                      "album" to Schema.string(description = "Album or single name"),
-                      "genre" to Schema.string(description = "Musical genre"),
-                      "searchQuery" to
-                        Schema.string(
-                          description = "Clean 'artist title' query for web music search"
-                        ),
-                      "reason" to
-                        Schema.string(
-                          description = "Very short phrase explaining why it matches the prompt"
-                        ),
-                    )
-                ),
-              description = "List of 6 to 10 curated songs matching the user's request",
-            ),
-        )
-    )
+  private val http = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).build()
 
-  private val systemInstructionContent =
-    content {
-      text(
-        """
-        Eres un curador musical experto integrado en Largo Player.
-        Genera playlists coherentes, reales y variadas según el prompt del usuario (en español salvo que el prompt esté en otro idioma).
-        Devuelve entre 6 y 10 canciones reales y bien conocidas o de catálogo abierto que encajen perfectamente con el estado de ánimo, género o actividad solicitada.
-        El campo 'searchQuery' debe contener únicamente el nombre del artista y título de la canción sin símbolos raros para facilitar la búsqueda en catálogos web legales.
-        """.trimIndent()
+  private fun stringSchema(description: String) =
+    JSONObject().put("type", "STRING").put("description", description)
+
+  private val playlistSchema: JSONObject =
+    JSONObject().apply {
+      put("type", "OBJECT")
+      put(
+        "properties",
+        JSONObject().apply {
+          put("playlistName", stringSchema("Catchy Spanish or matching-language playlist title"))
+          put("description", stringSchema("Short 1-sentence description of the playlist mood"))
+          put(
+            "tracks",
+            JSONObject().apply {
+              put("type", "ARRAY")
+              put("description", "List of 6 to 10 curated songs matching the user's request")
+              put(
+                "items",
+                JSONObject().apply {
+                  put("type", "OBJECT")
+                  put(
+                    "properties",
+                    JSONObject().apply {
+                      put("title", stringSchema("Song title"))
+                      put("artist", stringSchema("Artist or band name"))
+                      put("album", stringSchema("Album or single name"))
+                      put("genre", stringSchema("Musical genre"))
+                      put(
+                        "searchQuery",
+                        stringSchema("Clean 'artist title' query for web music search"),
+                      )
+                      put(
+                        "reason",
+                        stringSchema("Very short phrase explaining why it matches the prompt"),
+                      )
+                    },
+                  )
+                  put(
+                    "required",
+                    JSONArray(listOf("title", "artist", "album", "genre", "searchQuery", "reason")),
+                  )
+                },
+              )
+            },
+          )
+        },
+      )
+      put("required", JSONArray(listOf("playlistName", "description", "tracks")))
+    }
+
+  private val systemInstructionText =
+    """
+    Eres un curador musical experto integrado en Largo Player.
+    Genera playlists coherentes, reales y variadas según el prompt del usuario (en español salvo que el prompt esté en otro idioma).
+    Devuelve entre 6 y 10 canciones reales y bien conocidas o de catálogo abierto que encajen perfectamente con el estado de ánimo, género o actividad solicitada.
+    El campo 'searchQuery' debe contener únicamente el nombre del artista y título de la canción sin símbolos raros para facilitar la búsqueda en catálogos web legales.
+    """.trimIndent()
+
+  private fun parseErrorMessage(body: String, code: Int): String {
+    val apiMessage =
+      try {
+        JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+      } catch (e: Exception) {
+        ""
+      }
+    return if (apiMessage.isNotBlank()) "Error $code: $apiMessage" else "Error HTTP $code"
+  }
+
+  private fun extractText(responseJson: String): String {
+    val parts =
+      JSONObject(responseJson)
+        .optJSONArray("candidates")
+        ?.optJSONObject(0)
+        ?.optJSONObject("content")
+        ?.optJSONArray("parts")
+    val sb = StringBuilder()
+    if (parts != null) {
+      for (i in 0 until parts.length()) {
+        val part = parts.getJSONObject(i)
+        if (part.optBoolean("thought", false)) continue
+        sb.append(part.optString("text", ""))
+      }
+    }
+    return sb.toString()
+  }
+
+  /** Llama a Gemini por REST. Es bloqueante: llamar siempre desde Dispatchers.IO. */
+  private fun callModel(model: String, prompt: String, thinkingLevel: String, timeoutMs: Long): String {
+    val apiKey = BuildConfig.GEMINI_API_KEY
+    if (apiKey.isBlank()) {
+      throw IllegalStateException(
+        "Falta la GEMINI_API_KEY. Agregala en el archivo .env o como secret de GitHub y recompilá."
       )
     }
 
-  private fun buildConfig(level: ThinkingLevel) = generationConfig {
-    responseMimeType = "application/json"
-    responseSchema = playlistSchema
-    maxOutputTokens = 4096
-    thinkingConfig = thinkingConfig { thinkingLevel = level }
-  }
-
-  private val primaryModel: GenerativeModel by lazy {
-    Firebase.ai.generativeModel(
-      modelName = "gemini-4-hydrogen",
-      generationConfig = buildConfig(ThinkingLevel.LOW),
-      systemInstruction = systemInstructionContent,
-    )
-  }
-
-  private val fallbackModel: GenerativeModel by lazy {
-    Firebase.ai.generativeModel(
-      modelName = "gemini-3.5-flash-lite",
-      generationConfig = buildConfig(ThinkingLevel.MINIMAL),
-      systemInstruction = systemInstructionContent,
-    )
-  }
-
-  private fun isTransientAiFailure(e: Exception): Boolean {
-    if (e is RequestTimeoutException || e is QuotaExceededException) return true
-    if (e is ServerException) {
-      val message = e.message.orEmpty().lowercase()
-      if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-        return false
+    val body =
+      JSONObject().apply {
+        put(
+          "systemInstruction",
+          JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemInstructionText))),
+        )
+        put(
+          "contents",
+          JSONArray()
+            .put(
+              JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            ),
+        )
+        put(
+          "generationConfig",
+          JSONObject().apply {
+            put("responseMimeType", "application/json")
+            put("responseSchema", playlistSchema)
+            put("maxOutputTokens", 8192)
+            put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
+          },
+        )
       }
-      return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-        TRANSIENT_SERVER_ERROR_PHRASES.any { it in message }
+
+    val request =
+      Request.Builder()
+        .url("$API_BASE/$model:generateContent")
+        .header("x-goog-api-key", apiKey)
+        .post(body.toString().toRequestBody("application/json".toMediaType()))
+        .build()
+
+    http.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build().newCall(request).execute().use {
+      response ->
+      val text = response.body?.string().orEmpty()
+      if (!response.isSuccessful) {
+        throw GeminiHttpException(response.code, parseErrorMessage(text, response.code))
+      }
+      return extractText(text)
     }
-    return false
   }
 
-  private suspend fun <T> runWithFallback(block: suspend (GenerativeModel) -> T): T {
-    try {
-      return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
-    } catch (e: TimeoutCancellationException) {
-      currentCoroutineContext().ensureActive()
-      Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over", e)
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      if (!isTransientAiFailure(e)) throw e
-      Log.w(TAG, "Primary model hit transient error; failing over", e)
+  // Errores que justifican probar con el modelo de respaldo (sobrecarga, timeout, modelo inexistente).
+  private fun shouldFallback(e: Exception): Boolean =
+    when (e) {
+      is GeminiHttpException -> e.code in listOf(404, 429, 500, 503, 504)
+      is InterruptedIOException -> true
+      else -> false
     }
-    return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
-  }
+
+  private suspend fun runWithFallback(prompt: String): String =
+    withContext(Dispatchers.IO) {
+      try {
+        callModel(PRIMARY_MODEL, prompt, "low", PRIMARY_TIMEOUT_MS)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        if (!shouldFallback(e)) throw e
+        Log.w(TAG, "Modelo principal falló (${e.message}); probando respaldo", e)
+        callModel(FALLBACK_MODEL, prompt, "minimal", FALLBACK_TIMEOUT_MS)
+      }
+    }
 
   suspend fun generatePlaylist(userPrompt: String): AiPlaylistDraft {
     val prompt =
@@ -212,17 +264,7 @@ class AiPlaylistGenerator {
   }
 
   private suspend fun streamAndParse(prompt: String): AiPlaylistDraft {
-    val jsonText =
-      runWithFallback { model ->
-        val buffer = StringBuilder()
-        model.generateContentStream(prompt).collect { chunk ->
-          val delta = chunk.text
-          if (!delta.isNullOrEmpty()) {
-            buffer.append(delta)
-          }
-        }
-        buffer.toString()
-      }
+    val jsonText = runWithFallback(prompt)
 
     if (jsonText.isBlank()) {
       throw IllegalStateException("La IA devolvió una respuesta vacía.")
